@@ -6,8 +6,6 @@ Rehearse one part of a song again and again, straight from your wrist. CuePoint 
 
 Mark where the part starts and ends. The app stops the music at the end and jumps back to the start, ready for the next run.
 
-> **Early version.** Login through the phone has not been confirmed on a real watch yet. On the emulator you log in with a script, see [Log in on an emulator](#log-in-on-an-emulator).
-
 ## Features
 
 - **Mark the start and end** while the song plays. Adjust them by one second with the crown, the bezel or the + and - buttons.
