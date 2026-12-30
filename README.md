@@ -1,68 +1,98 @@
-# CuePoint – Wear OS App
+# CuePoint
 
-Wear OS app for dance instructors: set a "from" time on the watch, then reset Spotify playback to it and play/pause with one tap while rehearsing a segment of a song.
+[![CI](https://github.com/JanSera/CuePoint/actions/workflows/ci.yml/badge.svg)](https://github.com/JanSera/CuePoint/actions/workflows/ci.yml)
 
-## Prerequisites
+Rehearse one part of a song again and again, straight from your wrist. CuePoint is a Wear OS app for dance instructors that controls Spotify.
 
-1. **Android Studio** (or Rider with Android plugin) – [developer.android.com/studio](https://developer.android.com/studio)
-2. **Spotify Premium account** – playback control endpoints require Premium
-3. **Spotify Developer App** – create one at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard)
-4. **Wear OS watch or emulator** – create an AVD (Android Virtual Device) for Wear OS in Android Studio
+Mark where the part starts and ends. The app stops the music at the end and jumps back to the start, ready for the next run.
 
-## Spotify Developer App Setup
+> **Early version.** Login through the phone has not been confirmed on a real watch yet. On the emulator you log in with a script, see [Log in on an emulator](#log-in-on-an-emulator).
 
-1. Go to developer.spotify.com → Dashboard → Create App
-2. Name: anything (e.g. "CuePoint")
-3. Redirect URI: `cuepoint://callback`
-4. Check **Web API**
-5. Copy your **Client ID**
-6. Under **User Management**, add the Spotify accounts that will use the app
+## Features
 
-Apps in development mode need an owner with Spotify Premium and allow at most 5 allowlisted users.
+- **Mark the start and end** while the song plays. Adjust them by one second with the crown, the bezel or the + and - buttons.
+- **Auto-stop.** At the end mark the app pauses, jumps back to the start and vibrates three times. Press Play to go again.
+- **Reset** jumps back to the start at any time.
+- **Remembers one segment per song** and loads it when the song comes back.
+- **Progress ring** around the screen while auto-stop is on.
 
-## Project Structure
+## Requirements
+
+- A round watch with Wear OS 3 (Android 11) or newer.
+- A Spotify Premium account. Spotify allows playback control only with Premium.
+- Spotify open on any device, for example a phone or a speaker.
+- Your own Spotify developer app, see [Build](#build).
+
+## Good to know
+
+- Auto-stop works only while CuePoint is open with the screen on. If you leave the app, it stops and the watch vibrates.
+- Commands travel over the internet, so expect the stop to be off by about 0.3 to 1 second.
+- To remove the end mark, hold the TO field.
+- Ads, podcasts and local files have no Spotify track ID, so segments are not saved for them.
+
+## Privacy
+
+- The app talks only to Spotify. It sends no analytics or crash reports.
+- It asks Spotify for two permissions: to read the playback state and to control playback.
+- Login tokens and segments stay in the app's private storage on the watch. They are not encrypted, and backup is turned off.
+
+## Build
+
+You need JDK 21 and the Android SDK.
+
+1. Create an app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard) and select **Web API**.
+2. Add the redirect URI `cuepoint://callback`.
+3. Under **User Management**, add the Spotify accounts that will use the app. In development mode the owner needs Premium, and at most 5 users are allowed.
+4. Put the client ID in `local.properties`, which git ignores:
 
 ```
-app/
-├── build.gradle.kts          ← dependencies, BuildConfig.SPOTIFY_CLIENT_ID
-├── src/main/
-│   ├── AndroidManifest.xml   ← permissions, activity, cuepoint://callback filter
-│   └── java/com/cuepoint/
-│       ├── MainActivity.kt       ← Activity + Compose UI (login, setup, control)
-│       ├── MainViewModel.kt      ← UI state and actions
-│       ├── SpotifyAuth.kt        ← OAuth 2.0 PKCE
-│       └── SpotifyApi.kt         ← Spotify Web API calls, token storage and refresh
+spotify.clientId=<your client id>
 ```
 
-## How to Run
+5. Build, test and check:
 
-1. Open the project in Android Studio / Rider
-2. Add your client ID to `local.properties` (not committed):
-   ```
-   spotify.clientId=<your client id>
-   ```
-3. Build → Run on a Wear OS emulator or watch
-4. Tap **Login with Spotify**; the login page opens on the paired phone
-5. After login: set the time, open Spotify on any device, then use Reset and Play/Pause on the watch
+```
+./gradlew assembleDebug testDebugUnitTest lintDebug
+```
 
-## Testing Tip
+6. Install on a connected watch or emulator:
 
-For a quick test without OAuth: generate a temporary token in the Spotify Developer Console
-(Get Token → check `user-modify-playback-state` and `user-read-playback-state`).
-Paste it into `TEST_TOKEN` in `SpotifyApi.kt`. Don't commit it.
+```
+./gradlew installDebug
+```
 
-## Testing on an emulator
+Without a client ID the app builds, but it closes with an error when it starts. Release builds are not signed.
 
-An emulator has no paired phone, so the in-app login can't run. Log in on your PC instead and
-inject the tokens (access + refresh) into the debug build:
+### Log in on an emulator
 
-1. Spotify dashboard: add `http://127.0.0.1:8888/callback` as a Redirect URI.
-2. Install the debug build: `./gradlew installDebug`
-3. Run (Windows PowerShell 5.1):
-   ```
-   powershell -ExecutionPolicy Bypass -File tools\Get-SpotifyToken.ps1
-   ```
+An emulator has no paired phone, so the login in the app cannot run. Log in on a Windows PC instead:
 
-The script opens the Spotify login, sends the tokens over adb to a debug-only receiver and
-restarts the app. Options: `-Serial <id>` (several devices), `-NoAdb` (print the adb command),
-`-ShowTokens`. The receiver exists only in debug builds.
+1. In the Spotify dashboard, add the redirect URI `http://127.0.0.1:8888/callback`.
+2. Install the debug build.
+3. Run the script:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\Get-SpotifyToken.ps1
+```
+
+It opens the Spotify login, sends the tokens to the debug build over adb and restarts the app. Options: `-Serial <id>` picks a device, `-NoAdb` prints the adb command instead, and `-ShowTokens` prints the tokens. Release builds do not contain the receiver for these tokens.
+
+## How it works
+
+```
+MainActivity (Compose) <--> MainViewModel --+--> SpotifyApi  --> Spotify Web API
+                                            +--> LoopController (auto-stop timer)
+                                            +--> SegmentStore (one segment per song)
+                                            +--> SpotifyAuth (login)
+```
+
+- **Position:** the app reads it from Spotify now and then, and counts on locally in between.
+- **Auto-stop:** a timer sends the pause slightly early, by half the measured network round trip.
+- **Login** uses OAuth 2.0 with PKCE, so the app holds no client secret.
+- The timer, the loop rules and the token refresh are covered by JVM unit tests.
+
+## License
+
+[GNU General Public License v3.0](LICENSE).
+
+CuePoint is a hobby project. It is not made or endorsed by Spotify.

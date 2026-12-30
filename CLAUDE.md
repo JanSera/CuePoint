@@ -27,7 +27,7 @@ The watch is strapped to an instructor's wrist during a dance session — UI mus
 ./gradlew :app:installDebug
 
 # Log in on an emulator (no paired phone): installs tokens via the debug-only DebugTokenReceiver (src/debug)
-# powershell -ExecutionPolicy Bypass -File tools\Get-SpotifyToken.ps1   (see README "Testing on an emulator")
+# powershell -ExecutionPolicy Bypass -File tools\Get-SpotifyToken.ps1   (see README "Log in on an emulator")
 
 # Unit tests (JVM, virtual time, no device needed)
 ./gradlew testDebugUnitTest

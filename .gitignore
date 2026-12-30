@@ -1,30 +1,33 @@
-# Gradle
+# Gradle and Android build output
 .gradle/
 build/
-**/build/
-
-# Android
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
 *.apk
 *.aab
 *.ap_
 *.dex
-local.properties
 
-# IntelliJ / Android Studio
+# IDE and OS
 .idea/
 *.iml
 *.iws
 *.ipr
-captures/
-.externalNativeBuild/
-.cxx/
+.DS_Store
 
-# Keystore
+# Local configuration and secrets
+local.properties
 *.jks
 *.keystore
+*.p12
+signing.properties
+keystore.properties
+.env
 
-# macOS
-.DS_Store
+# Logs
+*.log
 
 # Work in progress / planning docs
 .wip/
