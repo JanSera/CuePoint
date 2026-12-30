@@ -6,13 +6,20 @@ Rehearse one part of a song again and again, straight from your wrist. CuePoint 
 
 Mark where the part starts and ends. The app stops the music at the end and jumps back to the start, ready for the next run.
 
+| Playing | Ready | Set |
+|---|---|---|
+| <img src="docs/images/playing.png" alt="Lens with the time 1:07 and a pause icon, a Reset button and a ring of ticks" width="220"> | <img src="docs/images/ready.png" alt="One large Play button with the start time 0:42" width="220"> | <img src="docs/images/set.png" alt="Start and End buttons, the time 0:42 with minus and plus, and a Mark button" width="220"> |
+
+<sub>Screenshots of the app on the Wear OS emulator, with sample data.</sub>
+
 ## Features
 
 - **Mark the start and end** while the song plays. Adjust them by one second with the crown, the bezel or the + and - buttons.
 - **Auto-stop.** At the end mark the app pauses, jumps back to the start and vibrates three times. Press Play to go again.
 - **Reset** jumps back to the start at any time.
 - **Remembers one segment per song** and loads it when the song comes back.
-- **Progress ring** around the screen while auto-stop is on.
+- **Song dial.** The ticks around the screen are the whole song. The long green ones are your part, and they light up as it plays.
+- **Lime means auto-stop is on.** The lens is grey when the song will just play on.
 
 ## Requirements
 
@@ -25,8 +32,9 @@ Mark where the part starts and ends. The app stops the music at the end and jump
 
 - Auto-stop works only while CuePoint is open with the screen on. If you leave the app, it stops and the watch vibrates.
 - Commands travel over the internet, so expect the stop to be off by about 0.3 to 1 second.
-- To remove the end mark, hold the TO field.
+- To remove the end mark, hold **End** on the second page.
 - Ads, podcasts and local files have no Spotify track ID, so segments are not saved for them.
+- Log out is on the third page. Swipe to change pages.
 
 ## Privacy
 

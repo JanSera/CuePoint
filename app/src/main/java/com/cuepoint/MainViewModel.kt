@@ -24,7 +24,7 @@ enum class SegmentField { From, To }
 
 // The loop counts as "in range" this far before "from" (Play starts at from, but the first GET
 // after it can read slightly earlier) ...
-private const val PRE_ROLL_MS = 2_000L
+const val PRE_ROLL_MS = 2_000L
 // ... and, once armed, this far past "to" (a late resync that sees us just past the target still
 // lets the loop fire). Further past = someone seeked on the phone.
 private const val OVERSHOOT_GRACE_MS = 1_500L
@@ -552,12 +552,12 @@ class MainViewModel(
             SegmentField.From -> {
                 val (from, to) = moveFrom(s.fromMs, s.toMs, ms, duration)
                 _uiState.update { it.copy(fromMs = from, toMs = to) }
-                if (s.toMs != null && to == null) showError("To cleared")   // the rule in SegmentStore.kt
+                if (s.toMs != null && to == null) showError("End cleared")   // the rule in SegmentStore.kt
             }
             SegmentField.To -> {
                 val to = moveTo(s.fromMs, ms, duration)
                 if (to == null) {
-                    showError("To must be after From")
+                    showError("End must be after start")
                     return
                 }
                 _uiState.update { it.copy(toMs = to) }

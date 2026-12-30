@@ -9,5 +9,10 @@
                 <action android:name="com.cuepoint.DEBUG_SET_TOKEN" />
             </intent-filter>
         </receiver>
+
+        <!-- Debug builds only: shows the screens with sample data, see UiPreviewActivity. -->
+        <activity
+            android:name=".UiPreviewActivity"
+            android:exported="true" />
     </application>
 </manifest>
