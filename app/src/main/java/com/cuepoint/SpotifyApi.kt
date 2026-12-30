@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -112,7 +113,10 @@ interface SpotifyClient {
     suspend fun saveRefreshToken(token: String)
 }
 
-class SpotifyApi(private val context: Context) : SpotifyClient {
+class SpotifyApi(
+    private val dataStore: DataStore<Preferences>,
+    private val http: OkHttpClient = httpClient
+) : SpotifyClient {
 
     companion object {
         private val TOKEN_KEY         = stringPreferencesKey("access_token")
@@ -238,7 +242,7 @@ class SpotifyApi(private val context: Context) : SpotifyClient {
         return try {
             val builder = Request.Builder().url(url).addHeader("Authorization", "Bearer $token")
             if (put) builder.put(ByteArray(0).toRequestBody(null)) else builder.get()
-            httpClient.newCall(builder.build()).execute().use { response ->
+            http.newCall(builder.build()).execute().use { response ->
                 val body = response.body?.string() ?: ""
                 if (!response.isSuccessful) Log.w(TAG, "Spotify API failed [${response.code}]: $body")
                 val receivedAt = SystemClock.elapsedRealtime()
@@ -256,9 +260,13 @@ class SpotifyApi(private val context: Context) : SpotifyClient {
         // If the stored token changed while we waited, another caller already refreshed — reuse it.
         val current = getToken()
         if (current != null && current != staleToken) return@withLock RefreshResult.Token(current)
-        val result = refreshAccessToken()
-        if (result is RefreshResult.Token) saveToken(result.value)
-        result
+        // Not cancellable: Spotify may have rotated the refresh token by the time a disarm cancels the
+        // caller, and losing the new one would log the user out on the next refresh.
+        withContext(NonCancellable) {
+            val result = refreshAccessToken()
+            if (result is RefreshResult.Token) saveToken(result.value)
+            result
+        }
     }
 
     // Calls the Spotify token endpoint with the stored refresh token.
@@ -272,7 +280,7 @@ class SpotifyApi(private val context: Context) : SpotifyClient {
                 .add("client_id", BuildConfig.SPOTIFY_CLIENT_ID)
                 .build()
 
-            httpClient.newCall(
+            http.newCall(
                 Request.Builder().url(TOKEN_URL).post(body).build()
             ).execute().use { response ->
                 val responseBody = response.body?.string() ?: ""
@@ -309,7 +317,7 @@ class SpotifyApi(private val context: Context) : SpotifyClient {
     // === Token management ===
 
     private suspend fun getToken(): String? {
-        val prefs = context.dataStore.data.first()
+        val prefs = dataStore.data.first()
         val savedToken = prefs[TOKEN_KEY]
         if (!savedToken.isNullOrEmpty()) return savedToken
         // Debug builds only. Note: logging out with a TEST_TOKEN set just logs you back in on
@@ -319,20 +327,20 @@ class SpotifyApi(private val context: Context) : SpotifyClient {
     }
 
     private suspend fun getRefreshToken(): String? {
-        return context.dataStore.data.first()[REFRESH_TOKEN_KEY]?.takeIf { it.isNotEmpty() }
+        return dataStore.data.first()[REFRESH_TOKEN_KEY]?.takeIf { it.isNotEmpty() }
     }
 
     override suspend fun saveToken(token: String) {
-        context.dataStore.edit { it[TOKEN_KEY] = token }
+        dataStore.edit { it[TOKEN_KEY] = token }
     }
 
     override suspend fun saveRefreshToken(token: String) {
-        context.dataStore.edit { it[REFRESH_TOKEN_KEY] = token }
+        dataStore.edit { it[REFRESH_TOKEN_KEY] = token }
     }
 
     /** Clears both access and refresh tokens — call on logout or unrecoverable auth failure. */
     override suspend fun clearTokens() {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs.remove(TOKEN_KEY)
             prefs.remove(REFRESH_TOKEN_KEY)
         }

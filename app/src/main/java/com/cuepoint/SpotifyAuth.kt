@@ -19,6 +19,12 @@ import java.util.Base64
 
 private const val TAG = "SpotifyAuth"
 
+/** What the ViewModel needs from the login flow; tests fake it. C# analogue: IAuthClient. */
+interface AuthClient {
+    suspend fun openAuthInBrowser(): Boolean
+    suspend fun handleCallback(callbackUri: Uri): SpotifyAuth.AuthResult
+}
+
 /**
  * Spotify OAuth 2.0 with PKCE (Proof Key for Code Exchange).
  *
@@ -42,7 +48,7 @@ private const val TAG = "SpotifyAuth"
  * [context] must be the Application context: this object lives as long as the ViewModel,
  * so holding an Activity here would leak it.
  */
-class SpotifyAuth(private val context: Context) {
+class SpotifyAuth(private val context: Context) : AuthClient {
 
     companion object {
         // Injected at build time from local.properties (never committed).
@@ -78,7 +84,7 @@ class SpotifyAuth(private val context: Context) {
      * On Wear OS this is done via an intent – the system routes it
      * to the paired phone where a browser opens.
      */
-    suspend fun openAuthInBrowser(): Boolean {
+    override suspend fun openAuthInBrowser(): Boolean {
         // Generate the PKCE pair plus a random `state`. Spotify echoes `state` back on the
         // redirect; if it doesn't match, the callback isn't from the login we started (CSRF defence).
         val verifier = generateCodeVerifier()
@@ -130,7 +136,7 @@ class SpotifyAuth(private val context: Context) {
      * Called (via the ViewModel) when the redirect
      * cuepoint://callback?code=...&state=... (or ?error=...) arrives.
      */
-    suspend fun handleCallback(callbackUri: Uri): AuthResult {
+    override suspend fun handleCallback(callbackUri: Uri): AuthResult {
         val prefs = context.dataStore.data.first()
         val verifier = prefs[VERIFIER_KEY]
         val expectedState = prefs[STATE_KEY]

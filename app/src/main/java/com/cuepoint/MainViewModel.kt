@@ -1,15 +1,8 @@
 package com.cuepoint
 
-import android.app.Application
-import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.os.SystemClock
 import android.util.Log
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -39,6 +32,9 @@ private const val OVERSHOOT_GRACE_MS = 1_500L
 // MARK subtracts this from the extrapolated position: the finger lags the music by roughly this much.
 const val REACTION_OFFSET_MS = 300L
 
+// For this long after our own play, a GET that says "paused" is not believed.
+private const val PLAY_SETTLE_MS = 1_500L
+
 // C# analogue: record with INotifyPropertyChanged backing
 data class CuePointUiState(
     // The current track's segment (see SegmentStore.kt for the rules). No segment yet = 0:00 → no "to".
@@ -57,32 +53,24 @@ data class CuePointUiState(
     val loopArmed: Boolean = false
 )
 
-// AndroidViewModel (not plain ViewModel) because we need Application context for haptics.
 // C# analogue: ViewModel : INotifyPropertyChanged with ObservableProperty<T> fields
 class MainViewModel(
-    app: Application,
     private val spotifyApi: SpotifyClient,
-    private val spotifyAuth: SpotifyAuth,  // must hold the Application context, not an Activity
-    private val segmentStore: SegmentStore
-) : AndroidViewModel(app) {
+    private val spotifyAuth: AuthClient,  // must hold the Application context, not an Activity
+    private val segmentStore: SegmentStore,
+    private val haptics: Haptics,
+    private val clock: () -> Long = SystemClock::elapsedRealtime
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CuePointUiState())
     val uiState: StateFlow<CuePointUiState> = _uiState.asStateFlow()
-
-    // Haptics — VibratorManager is the modern API (API 31+), Vibrator is the legacy fallback
-    private val vibrator: Vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        (app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-    } else {
-        @Suppress("DEPRECATION")
-        app.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-    }
 
     private var errorClearJob: Job? = null
 
     // The auto-stop timer (see LoopController.kt). It decides when to fire; this class decides
     // whether it is armed (evaluateLoop). It reads the same clock as PlaybackState.sampledAtElapsedMs.
     private val loop = LoopController(
-        spotifyApi, SystemClock::elapsedRealtime, viewModelScope,
+        spotifyApi, clock, viewModelScope,
         object : LoopController.Listener {
             override suspend fun onSynced(result: ApiResult<PlaybackState?>) {
                 applySyncResult(result, silent = true)
@@ -97,6 +85,10 @@ class MainViewModel(
     // once when the action ends. Main thread only.
     private var userActionInFlight = false
 
+    // When our last play succeeded, and the resync that follows it. Main thread only.
+    private var playOkAtMs: Long? = null
+    private var afterPlayJob: Job? = null
+
     // Set by onResume/onStop. The loop only arms while true. Starts false: ON_RESUME arrives right after creation.
     private var isForeground = false
 
@@ -106,8 +98,9 @@ class MainViewModel(
     private var localAnchorAtMs = 0L
 
     // Track whose segment is currently shown, and the key segment edits are saved under.
-    // Null until the first synced track. It is NOT reset by an ad/podcast (trackId null): the values
-    // stay in memory, unsaved, and the same song coming back needs no reload. Main thread only.
+    // Null until the first synced track, and while something without a track id plays (ad, podcast,
+    // local file): the values stay on screen, edits are not saved, and the song coming back reloads
+    // its own segment. Main thread only.
     private var loadedTrackId: String? = null
 
     // True while a callback is being exchanged, so init does not resolve to LoggedOut meanwhile
@@ -224,6 +217,11 @@ class MainViewModel(
                 // Overlapping GETs can land out of order: never go back to an older snapshot.
                 val current = _uiState.value.playback
                 if (state != null && current != null && state.sampledAtElapsedMs < current.sampledAtElapsedMs) return SyncOutcome.Unchanged
+                // Spotify often still says "paused" for a moment after our own play: not an external pause.
+                val playedAt = playOkAtMs
+                if (state != null && !state.isPlaying && _uiState.value.isPlaying && state.trackId == loadedTrackId &&
+                    playedAt != null && state.sampledAtElapsedMs - playedAt < PLAY_SETTLE_MS
+                ) return SyncOutcome.Unchanged
                 // A different song: swap in its stored segment (or the empty default). A null
                 // trackId (ad, podcast, local file) or no player leaves the values alone.
                 val trackId = state?.trackId
@@ -246,7 +244,7 @@ class MainViewModel(
                 // would see the new song as the loaded one. No suspension point after the load, so the
                 // cancel this causes cannot interrupt the state update.
                 if (changed && loop.isArmed) disarmLoop("Different song")
-                if (changed) loadedTrackId = trackId
+                if (state != null) loadedTrackId = trackId
                 _uiState.update {
                     val synced = it.copy(playback = state, isPlaying = state?.isPlaying ?: false)
                     if (!changed) synced else {
@@ -284,19 +282,20 @@ class MainViewModel(
     }
 
     fun togglePlayPause() {
+        afterPlayJob?.cancel()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             userActionInFlight = true
-            vibrate(30)
+            haptics.buzz(30)
             try {
                 // isPlaying is kept in sync with Spotify (see syncPlayback), so it is a reliable toggle basis.
                 val wasPlaying = _uiState.value.isPlaying
                 // Pausing from the watch ends the loop quietly (it is not an "external" pause).
                 if (wasPlaying) disarmLoop()
-                val start = SystemClock.elapsedRealtime()
+                val start = clock()
                 val result = if (wasPlaying) spotifyApi.pause() else spotifyApi.play()
                 if (result is ApiResult.Ok) {
-                    val now = SystemClock.elapsedRealtime()
+                    val now = clock()
                     loop.recordRoundTrip(now - start)
                     // Re-anchor the local snapshot so the position stays right without another GET:
                     // freeze/resume from where it is extrapolated to right now.
@@ -304,17 +303,13 @@ class MainViewModel(
                     // anchor there rather than at `now` (which would overshoot by that much).
                     val landed = now - loop.rttEstimateMs / 2
                     localAnchorAtMs = now
-                    _uiState.update {
-                        it.copy(
-                            isPlaying = !wasPlaying,
-                            playback = it.playback?.let { p ->
-                                p.copy(isPlaying = !wasPlaying, progressMs = p.positionAt(landed), sampledAtElapsedMs = landed)
-                            }
-                        )
+                    reanchor(isPlaying = !wasPlaying, atMs = landed)
+                    // After a play, read the real position: the loop's first timing is only as good
+                    // as its anchor. In its own job, so the loop arms and the buttons work meanwhile.
+                    if (!wasPlaying) {
+                        playOkAtMs = now
+                        afterPlayJob = viewModelScope.launch { resyncAfterPlay(now) }
                     }
-                    // After a play, read the real position: the loop's first timing is
-                    // only as good as its anchor.
-                    if (!wasPlaying) resyncAfterPlay(now)
                 } else {
                     handleApiFailure(result, "Playback failed")
                 }
@@ -329,11 +324,12 @@ class MainViewModel(
     }
 
     fun resetToTime() {
+        afterPlayJob?.cancel()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             userActionInFlight = true
             disarmLoop()   // the user is taking over; the pause below is theirs, not an external one
-            vibrate(30)
+            haptics.buzz(30)
             try {
                 // The song may have changed on the phone since the last sync. Check first: seeking a
                 // new song to the old song's "from" would be wrong. On a change, load its segment
@@ -351,26 +347,26 @@ class MainViewModel(
                 // resumes mid-seek and ignores the position. We still always pause even though
                 // isPlaying is synced now: pause is idempotent (an already-paused 403 counts as OK)
                 // and cheap, and it covers state that changed since the last sync.
+                val pauseStart = clock()
                 val pauseResult = spotifyApi.pause()
                 if (pauseResult !is ApiResult.Ok) {
                     handleApiFailure(pauseResult, "Could not pause")
                     return@launch
                 }
 
+                // Show the pause now: if the seek fails, the player is still paused.
+                val seekStart = clock()
+                localAnchorAtMs = seekStart
+                reanchor(isPlaying = false, atMs = seekStart - (seekStart - pauseStart) / 2)
+
                 val fromMs = _uiState.value.fromMs
-                val seekStart = SystemClock.elapsedRealtime()
                 val seekResult = spotifyApi.seek(fromMs)
                 if (seekResult is ApiResult.Ok) {
                     // We paused and seeked, so the position is known exactly: no GET needed.
-                    val now = SystemClock.elapsedRealtime()
+                    val now = clock()
                     loop.recordRoundTrip(now - seekStart)
                     localAnchorAtMs = now
-                    _uiState.update {
-                        it.copy(
-                            isPlaying = false,
-                            playback = it.playback?.copy(isPlaying = false, progressMs = fromMs, sampledAtElapsedMs = now)
-                        )
-                    }
+                    reanchor(isPlaying = false, atMs = now, positionMs = fromMs)
                 } else {
                     handleApiFailure(seekResult, "Seek failed")
                 }
@@ -384,17 +380,35 @@ class MainViewModel(
         }
     }
 
-    // Spotify often still reports is_playing=false (old position) for a moment after a play PUT, so wait
-    // before the GET, and if it still says paused within 1.5 s of our own successful play, retry once.
-    private suspend fun resyncAfterPlay(playOkAtMs: Long) {
-        delay(600)
-        var result = spotifyApi.getPlaybackState()
-        val stalePaused = (result as? ApiResult.Ok)?.value?.isPlaying == false
-        if (stalePaused && SystemClock.elapsedRealtime() - playOkAtMs < 1_500) {
-            delay(600)
-            result = spotifyApi.getPlaybackState()
+    // Re-anchors the local snapshot after a PUT, without another GET. No positionMs = wherever the
+    // snapshot extrapolates to at atMs.
+    private fun reanchor(isPlaying: Boolean, atMs: Long, positionMs: Long? = null) {
+        _uiState.update {
+            it.copy(
+                isPlaying = isPlaying,
+                playback = it.playback?.let { p ->
+                    p.copy(isPlaying = isPlaying, progressMs = positionMs ?: p.positionAt(atMs), sampledAtElapsedMs = atMs)
+                }
+            )
         }
-        applySyncResult(result, silent = true)
+    }
+
+    // The first GET usually has the real position. If it says paused, that may just be Spotify lagging
+    // (applySyncResult ignores it then), so ask again once the answer can be trusted.
+    private suspend fun resyncAfterPlay(playOkAtMs: Long) {
+        try {
+            delay(600)
+            val first = spotifyApi.getPlaybackState()
+            applySyncResult(first, silent = true)
+            if ((first as? ApiResult.Ok)?.value?.isPlaying == false) {
+                delay((playOkAtMs + PLAY_SETTLE_MS - clock()).coerceAtLeast(0L))
+                applySyncResult(spotifyApi.getPlaybackState(), silent = true)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showError("No connection")
+        }
     }
 
     // --- Auto-stop loop ---
@@ -426,7 +440,7 @@ class MainViewModel(
             loadedTrackId == null || p.trackId != loadedTrackId -> "Different song"
             !p.isPlaying -> "Loop stopped"
             else -> {
-                val pos = p.positionAt(SystemClock.elapsedRealtime())
+                val pos = p.positionAt(clock())
                 val low = s.fromMs - PRE_ROLL_MS
                 // Armed tolerates a small overshoot (the loop is about to fire); arming needs pos < to.
                 val high = if (armed) to + OVERSHOOT_GRACE_MS else to - 1
@@ -446,7 +460,7 @@ class MainViewModel(
         val wasArmed = loop.isArmed
         loop.disarm()
         if (wasArmed && message != null) {
-            vibrate(150)
+            haptics.buzz(150)
             showError(message)
         }
         syncArmedFlag()
@@ -467,6 +481,7 @@ class MainViewModel(
 
     // The loop paused and seeked back. Same local re-anchor as resetToTime: paused, exactly at from.
     private fun loopFired(fromMs: Long, atElapsedMs: Long) {
+        afterPlayJob?.cancel()
         localAnchorAtMs = atElapsedMs
         _uiState.update {
             it.copy(
@@ -475,12 +490,12 @@ class MainViewModel(
                 playback = it.playback?.copy(isPlaying = false, progressMs = fromMs, sampledAtElapsedMs = atElapsedMs)
             )
         }
-        // Strong and unmistakable: three pulses (the tap is 30 ms, the disarm buzz 150 ms).
-        vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 250, 120, 250, 120, 250), -1))
+        haptics.threePulses()
     }
 
     // Pause or seek failed. We no longer know the player state (the pause may have worked), so re-read it.
     private fun loopFireFailed(result: ApiResult<*>, message: String) {
+        haptics.buzz(150)   // the song plays on past "to": as loud as any other unexpected stop
         _uiState.update { it.copy(loopArmed = false) }
         handleApiFailure(result, message)
         viewModelScope.launch {
@@ -507,8 +522,8 @@ class MainViewModel(
             showError("Open Spotify on a device")
             return
         }
-        vibrate(30)
-        setField(field, playback.positionAt(SystemClock.elapsedRealtime()) - REACTION_OFFSET_MS)
+        haptics.buzz(30)
+        setField(field, playback.positionAt(clock()) - REACTION_OFFSET_MS)
     }
 
     // +/- and the crown: move the selected field by deltaMs.
@@ -594,20 +609,14 @@ class MainViewModel(
         }
     }
 
-    // --- Haptics ---
-
-    private fun vibrate(durationMs: Long) {
-        vibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
-    }
-
-    // Factory needed because the constructor takes a non-Application parameter (spotifyApi).
+    // Factory needed because the constructor takes parameters.
     // C# analogue: typed factory registered with an IoC container.
     companion object {
-        fun factory(app: Application, spotifyApi: SpotifyClient, spotifyAuth: SpotifyAuth, segmentStore: SegmentStore) =
+        fun factory(spotifyApi: SpotifyClient, spotifyAuth: AuthClient, segmentStore: SegmentStore, haptics: Haptics) =
             object : ViewModelProvider.Factory {
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     @Suppress("UNCHECKED_CAST")
-                    return MainViewModel(app, spotifyApi, spotifyAuth, segmentStore) as T
+                    return MainViewModel(spotifyApi, spotifyAuth, segmentStore, haptics) as T
                 }
             }
     }

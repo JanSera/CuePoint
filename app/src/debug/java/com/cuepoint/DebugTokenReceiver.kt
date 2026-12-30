@@ -38,7 +38,7 @@ class DebugTokenReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // Same keys as the app, via SpotifyApi, so they can't drift apart.
-                val api = SpotifyApi(context.applicationContext)
+                val api = SpotifyApi(context.applicationContext.dataStore)
                 api.saveToken(access)
                 if (!refresh.isNullOrEmpty()) api.saveRefreshToken(refresh)
                 Log.i(TAG, "tokens injected")

@@ -1,6 +1,5 @@
 package com.cuepoint
 
-import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -8,6 +7,7 @@ import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
@@ -33,7 +33,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,10 +58,10 @@ class MainActivity : ComponentActivity() {
     // C# analogue: resolving a scoped service from the container.
     private val viewModel: MainViewModel by viewModels {
         MainViewModel.factory(
-            application,
-            SpotifyApi(applicationContext),
+            SpotifyApi(applicationContext.dataStore),
             SpotifyAuth(applicationContext),
-            DataStoreSegmentStore(applicationContext)
+            DataStoreSegmentStore(applicationContext),
+            VibratorHaptics(applicationContext)
         )
     }
 
@@ -181,14 +180,14 @@ fun MainPager(vm: MainViewModel, uiState: CuePointUiState) {
     // Screen stays on while the loop is armed (a dimmed screen could suspend the app and stop it) or
     // while playing (Reset+Play without a "to" must not drop to the watch face mid-rehearsal), on any page.
     // Otherwise the normal timeout applies.
-    val activity = LocalContext.current as Activity
+    val window = LocalActivity.current?.window
     DisposableEffect(uiState.loopArmed || uiState.isPlaying) {
         if (uiState.loopArmed || uiState.isPlaying)
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 

@@ -38,13 +38,18 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    // android.util.Log and SystemClock are stubs on the JVM: return defaults instead of throwing.
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
     // Wear OS + Compose foundation
     implementation("androidx.wear.compose:compose-material:1.6.1")
     implementation("androidx.wear.compose:compose-foundation:1.6.1")
-    implementation("androidx.activity:activity-compose:1.8.2")
+    implementation("androidx.activity:activity-compose:1.10.0")
 
     // Icons
     implementation("androidx.compose.material:material-icons-extended:1.6.1")
@@ -62,4 +67,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")   // LifecycleEventEffect
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")   // the coroutines version the build resolves to
+    testImplementation("org.json:json:20240303")   // android.jar only has a stub of org.json
 }

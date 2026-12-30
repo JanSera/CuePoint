@@ -4,11 +4,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The auto-stop timer: while armed it waits for the playback position to reach "to", keeps its
@@ -110,8 +112,17 @@ class LoopController(
         }
     }
 
+    // Waits for the GET only until it is time to fire: a late answer must not delay the pause. The GET
+    // runs in its own job because the HTTP call ignores cancellation, so a timeout around the call
+    // itself would still wait for it.
     private suspend fun resync() {
-        val result = call { client.getPlaybackState() }
+        val position = anchor?.positionAt(clock()) ?: return
+        val get = scope.async { call { client.getPlaybackState() } }
+        val result = try {
+            withTimeoutOrNull(toMs - position - rttEstimateMs / 2) { get.await() }
+        } finally {
+            get.cancel()   // no effect if it finished; otherwise its late answer is dropped
+        } ?: return        // too slow: run() fires on the anchor we have
         listener.onSynced(result)
         // The listener may have disarmed us (song changed, external pause...). Without this the
         // loop would run one more step on a stale anchor.
